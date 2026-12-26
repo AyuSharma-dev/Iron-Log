@@ -63,4 +63,30 @@ class StreakTest {
     fun emptyHistory() {
         assertEquals(StreakInfo(), computeStreak(emptyList(), today))
     }
+
+    @Test
+    fun travelDaysKeepTheStreakAlive() {
+        // Trained Mon-Wed 7-9 Sep, away Thu-Sun 10-13, then trained 14-22 again.
+        // Four missed days in one week would normally break the run.
+        val dates = listOf(d(7), d(8), d(9)) + (14..22).map(::d)
+        val travel = (10..13).map(::d)
+        assertEquals(9, computeStreak(dates, today).current)
+        val with = computeStreak(dates, today, travel)
+        assertEquals(16, with.current)
+        assertEquals(12, with.totalDays)
+    }
+
+    @Test
+    fun travelIsNotAWorkout() {
+        val streak = computeStreak(listOf(d(21)), today, listOf(d(22)))
+        assertEquals(1, streak.totalDays)
+        assertEquals(2, streak.current)
+    }
+
+    @Test
+    fun restMarksStatusOnlyAndNeverCountsAsTrained() {
+        val marks = listOf(DayMark(d(22), DayMarkKind.REST), DayMark(d(21), DayMarkKind.TRAVEL))
+        val week = recentDayStatuses(listOf(d(20)), marks, today, days = 4).map { it.second }
+        assertEquals(listOf(DayStatus.TRAINED, DayStatus.TRAVEL, DayStatus.REST, DayStatus.NONE), week)
+    }
 }

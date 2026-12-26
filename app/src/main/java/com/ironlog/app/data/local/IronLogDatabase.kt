@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SetEntryEntity::class,
         CustomExerciseEntity::class,
         TemplateEntity::class,
-        TemplateExerciseEntity::class
+        TemplateExerciseEntity::class,
+        DayMarkEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class IronLogDatabase : RoomDatabase() {
@@ -63,6 +64,19 @@ abstract class IronLogDatabase : RoomDatabase() {
             }
         }
 
+        /** v2 -> v3: travel / rest day marks. A brand-new table, so nothing existing is touched. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `day_marks` (" +
+                        "`date` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`date`))"
+                )
+            }
+        }
+
         fun get(context: Context): IronLogDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -70,7 +84,7 @@ abstract class IronLogDatabase : RoomDatabase() {
                     IronLogDatabase::class.java,
                     "ironlog.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     // No destructive-migration fallback on purpose: a schema change
                     // should fail loudly rather than silently wipe real training logs.
                     .build()

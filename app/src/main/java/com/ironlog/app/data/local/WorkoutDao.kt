@@ -99,6 +99,42 @@ interface WorkoutDao {
     )
     fun observeBestsBefore(beforeDate: String): Flow<List<ExerciseBest>>
 
+    /** Sets of the two most recent sessions of [exerciseKey] strictly before [beforeDate], newest first. */
+    @Query(
+        """
+        SELECT w.date AS date, s.setNumber AS setNumber, s.weightKg AS weightKg,
+               s.reps AS reps, s.durationMin AS durationMin
+        FROM set_entries s
+        JOIN workout_exercises we ON we.id = s.workoutExerciseId
+        JOIN workouts w ON w.id = we.workoutId
+        WHERE we.exerciseKey = :exerciseKey
+          AND w.date IN (
+              SELECT w2.date FROM workouts w2
+              JOIN workout_exercises we2 ON we2.workoutId = w2.id
+              WHERE we2.exerciseKey = :exerciseKey AND w2.date < :beforeDate
+              ORDER BY w2.date DESC
+              LIMIT 2
+          )
+        ORDER BY w.date DESC, s.setNumber ASC
+        """
+    )
+    suspend fun recentSetsFor(exerciseKey: String, beforeDate: String): List<PastSetRow>
+
+    /** Every weighted set ever logged, oldest first, for personal-record history. */
+    @Query(
+        """
+        SELECT we.exerciseKey AS exerciseKey, we.exerciseName AS exerciseName,
+               we.bodyPart AS bodyPart, w.date AS date,
+               s.weightKg AS weightKg, s.reps AS reps
+        FROM set_entries s
+        JOIN workout_exercises we ON we.id = s.workoutExerciseId
+        JOIN workouts w ON w.id = we.workoutId
+        WHERE s.weightKg > 0 AND we.isCardio = 0
+        ORDER BY w.date ASC, we.position ASC, s.setNumber ASC
+        """
+    )
+    fun observeSetLog(): Flow<List<SetLogRow>>
+
     /** Most recent session started from [templateId] strictly before [beforeDate]. */
     @Transaction
     @Query(
@@ -121,6 +157,10 @@ interface WorkoutDao {
 
     @Query("SELECT * FROM workout_templates")
     suspend fun allTemplates(): List<TemplateEntity>
+
+    @Transaction
+    @Query("SELECT * FROM workout_templates")
+    suspend fun allTemplatesWithExercises(): List<TemplateWithExercises>
 
     @Query("SELECT COUNT(*) FROM workouts")
     fun observeWorkoutCount(): Flow<Int>
@@ -163,6 +203,9 @@ interface WorkoutDao {
     @Query("SELECT exerciseKey FROM workout_exercises WHERE workoutId = :workoutId")
     suspend fun exerciseKeysIn(workoutId: Long): List<String>
 
+    @Query("SELECT id FROM workout_exercises WHERE workoutId = :workoutId")
+    suspend fun exerciseIdsIn(workoutId: Long): List<Long>
+
     @Query("SELECT exerciseKey FROM workout_exercises WHERE workoutId = :workoutId ORDER BY position ASC")
     suspend fun exerciseKeysOrdered(workoutId: Long): List<String>
 
@@ -180,6 +223,9 @@ interface WorkoutDao {
 
     // Single-column updates: each field edit touches only its own column, so saving
     // the weight can never overwrite a reps value that was saved a moment earlier.
+
+    @Query("UPDATE workout_exercises SET position = :position WHERE id = :id")
+    suspend fun updateExercisePosition(id: Long, position: Int)
 
     @Query("UPDATE set_entries SET weightKg = :value WHERE id = :id")
     suspend fun updateSetWeight(id: Long, value: Double?)
@@ -201,6 +247,20 @@ interface WorkoutDao {
 
     @Query("SELECT * FROM set_entries WHERE workoutExerciseId = :weId ORDER BY setNumber ASC")
     suspend fun setsFor(weId: Long): List<SetEntryEntity>
+
+    // -------------------------------------------------------------- day marks
+
+    @Query("SELECT * FROM day_marks ORDER BY date DESC")
+    fun observeDayMarks(): Flow<List<DayMarkEntity>>
+
+    @Query("SELECT * FROM day_marks WHERE date LIKE :monthPrefix || '%' ORDER BY date DESC")
+    fun observeDayMarksInMonth(monthPrefix: String): Flow<List<DayMarkEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDayMark(entity: DayMarkEntity)
+
+    @Query("DELETE FROM day_marks WHERE date = :date")
+    suspend fun deleteDayMark(date: String)
 
     // -------------------------------------------------------- custom exercises
 

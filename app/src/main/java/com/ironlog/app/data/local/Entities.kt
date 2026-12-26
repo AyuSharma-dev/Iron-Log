@@ -36,6 +36,19 @@ data class WorkoutEntity(
 )
 
 /**
+ * A day flagged as "travel" or "rest" instead of (or alongside) a workout. Travel keeps
+ * the streak alive; rest is only a label. One row per date.
+ */
+@Entity(tableName = "day_marks")
+data class DayMarkEntity(
+    /** ISO date, "2026-09-04". */
+    @PrimaryKey val date: String,
+    /** [com.ironlog.app.domain.DayMarkKind] name. */
+    val kind: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
  * An exercise as performed inside one workout. Name / body part / equipment are
  * denormalised on purpose: history stays readable even if the catalogue changes.
  */
@@ -196,4 +209,23 @@ data class BodyPartTotal(
 data class ExerciseBest(
     val exerciseKey: String,
     val bestKg: Double
+)
+
+/** One past set of a single exercise with the day it was logged; feeds overload suggestions. */
+data class PastSetRow(
+    val date: String,
+    val setNumber: Int,
+    val weightKg: Double?,
+    val reps: Int?,
+    val durationMin: Int?
+)
+
+/** Every weighted set ever logged, flattened with its exercise and date; feeds the PRs page. */
+data class SetLogRow(
+    val exerciseKey: String,
+    val exerciseName: String,
+    val bodyPart: String,
+    val date: String,
+    val weightKg: Double,
+    val reps: Int?
 )
