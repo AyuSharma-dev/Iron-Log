@@ -2,6 +2,8 @@ package com.ironlog.app.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -65,18 +67,24 @@ class ProgressViewModel(repository: WorkoutRepository) : ViewModel() {
         repository.totalVolume,
         repository.totalWeight,
         repository.bodyPartTotals,
-        repository.allDates
+        repository.allDates,
+        repository.dayMarks
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val totals = values[4] as List<BodyPartTotal>
         @Suppress("UNCHECKED_CAST")
         val dates = values[5] as List<LocalDate>
+        @Suppress("UNCHECKED_CAST")
+        val marks = values[6] as List<com.ironlog.app.domain.DayMark>
         ProgressUiState(
             workouts = values[0] as Int,
             sets = values[1] as Int,
             volume = values[2] as Double,
             weight = values[3] as Double,
-            streak = computeStreak(dates, LocalDate.now()),
+            streak = computeStreak(
+                dates, LocalDate.now(),
+                marks.filter { it.kind == com.ironlog.app.domain.DayMarkKind.TRAVEL }.map { it.date }
+            ),
             byBodyPart = totals
         )
     }.stateIn(
@@ -89,7 +97,9 @@ class ProgressViewModel(repository: WorkoutRepository) : ViewModel() {
 @Composable
 fun ProgressScreen(
     viewModel: ProgressViewModel,
-    contentPadding: PaddingValues
+    contentPadding: PaddingValues,
+    onOpenRecords: () -> Unit = {},
+    onOpenBadges: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val maxWeight = state.byBodyPart.maxOfOrNull { it.totalWeight } ?: 0.0
@@ -153,6 +163,18 @@ fun ProgressScreen(
                     accent = Ember,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NavCard("Personal records", "Heaviest lifts & PR history", Ember, onOpenRecords, Modifier.weight(1f))
+                NavCard("Badges", "Streak milestones to share", Violet, onOpenBadges, Modifier.weight(1f))
             }
         }
 
@@ -247,5 +269,27 @@ private fun BodyPartBar(
                 color = TextTertiary
             )
         }
+    }
+}
+
+@Composable
+private fun NavCard(
+    title: String,
+    subtitle: String,
+    accent: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .background(accent.copy(alpha = 0.10f), shape)
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = accent)
+        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
     }
 }

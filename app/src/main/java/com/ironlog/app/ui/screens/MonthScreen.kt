@@ -43,13 +43,17 @@ import com.ironlog.app.core.compactVolume
 import com.ironlog.app.core.monthKeyToTitle
 import com.ironlog.app.core.shareExport
 import com.ironlog.app.core.shortLabel
+import com.ironlog.app.core.toIso
 import com.ironlog.app.core.toLocalDateOrNull
 import com.ironlog.app.data.WorkoutRepository
 import com.ironlog.app.data.local.WorkoutSummary
 import com.ironlog.app.data.model.BodyPart
 import com.ironlog.app.ui.components.BodyPartTag
 import com.ironlog.app.ui.components.ConfirmDialog
+import com.ironlog.app.domain.DayMark
 import com.ironlog.app.ui.components.EmptyState
+import com.ironlog.app.ui.components.accent
+import com.ironlog.app.ui.components.icon
 import com.ironlog.app.ui.theme.TextPrimary
 import com.ironlog.app.ui.theme.TextTertiary
 import kotlinx.coroutines.flow.SharingStarted
@@ -69,6 +73,17 @@ class MonthViewModel(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = emptyList()
         )
+
+    val marks: StateFlow<List<DayMark>> =
+        repository.observeDayMarksInMonth(yearMonth).stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    fun clearMark(date: java.time.LocalDate) {
+        viewModelScope.launch { repository.setDayMark(date, null) }
+    }
 
     /** Builds the Claude export for the whole month and hands it to [onReady]. */
     fun export(onReady: (String?) -> Unit) {
@@ -98,6 +113,7 @@ fun MonthScreen(
 ) {
     val context = LocalContext.current
     val workouts by viewModel.workouts.collectAsStateWithLifecycle()
+    val marks by viewModel.marks.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<WorkoutSummary?>(null) }
 
     Scaffold(
@@ -140,7 +156,7 @@ fun MonthScreen(
             )
         }
     ) { padding ->
-        if (workouts.isEmpty()) {
+        if (workouts.isEmpty() && marks.isEmpty()) {
             EmptyState(
                 title = "Nothing in this month",
                 subtitle = "Sessions you log will appear here.",
@@ -155,13 +171,25 @@ fun MonthScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(workouts, key = { it.id }) { summary ->
-                    WorkoutSummaryCard(
-                        summary = summary,
-                        onClick = { onOpenWorkout(summary.date) },
-                        onDelete = { pendingDelete = summary },
-                        modifier = Modifier.padding(horizontal = 18.dp)
-                    )
+                // Workouts and travel / rest marks share one timeline, newest first.
+                // A day with a workout never shows its mark as well.
+                val workoutDates = workouts.map { it.date }.toHashSet()
+                val entries = workouts.map { it.date to (it as Any) } +
+                    marks.filter { it.date.toIso() !in workoutDates }.map { it.date.toIso() to (it as Any) }
+                items(entries.sortedByDescending { it.first }, key = { (date, _) -> date }) { (_, entry) ->
+                    when (entry) {
+                        is WorkoutSummary -> WorkoutSummaryCard(
+                            summary = entry,
+                            onClick = { onOpenWorkout(entry.date) },
+                            onDelete = { pendingDelete = entry },
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
+                        is DayMark -> DayMarkCard(
+                            mark = entry,
+                            onClear = { viewModel.clearMark(entry.date) },
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -178,6 +206,36 @@ fun MonthScreen(
             },
             onDismiss = { pendingDelete = null }
         )
+    }
+}
+
+@Composable
+private fun DayMarkCard(mark: DayMark, onClear: () -> Unit, modifier: Modifier = Modifier) {
+    val accent = mark.kind.accent()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(accent.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(mark.kind.icon(), contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+        Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(mark.date.shortLabel(), style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(
+                text = if (mark.kind == com.ironlog.app.domain.DayMarkKind.TRAVEL) "Travel · streak kept" else "Rest day",
+                style = MaterialTheme.typography.labelMedium,
+                color = accent
+            )
+        }
+        IconButton(onClick = onClear, modifier = Modifier.size(30.dp)) {
+            Icon(
+                imageVector = Icons.Filled.DeleteOutline,
+                contentDescription = "Clear mark",
+                tint = TextTertiary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
     }
 }
 

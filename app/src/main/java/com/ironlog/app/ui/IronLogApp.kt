@@ -1,9 +1,13 @@
 package com.ironlog.app.ui
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Icon
@@ -16,6 +20,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.ironlog.app.ui.components.HubSyncDialog
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -34,10 +45,16 @@ import com.ironlog.app.AppContainer
 import com.ironlog.app.core.toIso
 import com.ironlog.app.core.toLocalDateOrNull
 import com.ironlog.app.data.model.BodyPart
+import com.ironlog.app.ui.screens.CoachScreen
+import com.ironlog.app.ui.screens.CoachViewModel
 import com.ironlog.app.ui.screens.HistoryScreen
 import com.ironlog.app.ui.screens.HistoryViewModel
 import com.ironlog.app.ui.screens.MonthScreen
 import com.ironlog.app.ui.screens.MonthViewModel
+import com.ironlog.app.ui.screens.BadgesScreen
+import com.ironlog.app.ui.screens.BadgesViewModel
+import com.ironlog.app.ui.screens.PersonalRecordsScreen
+import com.ironlog.app.ui.screens.PersonalRecordsViewModel
 import com.ironlog.app.ui.screens.ProgressScreen
 import com.ironlog.app.ui.screens.ProgressViewModel
 import com.ironlog.app.ui.screens.TemplateEditorScreen
@@ -55,9 +72,12 @@ private object Routes {
     const val TODAY = "today"
     const val HISTORY = "history"
     const val PROGRESS = "progress"
+    const val COACH = "coach"
     const val MONTH = "month/{yearMonth}"
     const val WORKOUT = "workout/{date}?bodyPart={bodyPart}&start={start}"
     const val TEMPLATES = "templates"
+    const val RECORDS = "records"
+    const val BADGES = "badges"
     const val TEMPLATE_EDIT = "template/{templateId}"
 
     /** A null id opens the editor for a brand-new template. */
@@ -77,15 +97,19 @@ private data class Tab(val route: String, val label: String, val icon: ImageVect
 private val tabs = listOf(
     Tab(Routes.TODAY, "Today", Icons.Filled.FitnessCenter),
     Tab(Routes.HISTORY, "History", Icons.Filled.FolderOpen),
-    Tab(Routes.PROGRESS, "Progress", Icons.AutoMirrored.Filled.TrendingUp)
+    Tab(Routes.PROGRESS, "Progress", Icons.AutoMirrored.Filled.TrendingUp),
+    Tab(Routes.COACH, "Coach", Icons.Filled.AutoAwesome)
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IronLogApp(container: AppContainer) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = tabs.any { it.route == currentRoute }
+    // The chat's input row needs the whole space above the keyboard, so the bar steps aside while typing.
+    val typingInCoach = currentRoute == Routes.COACH && WindowInsets.isImeVisible
+    val showBottomBar = tabs.any { it.route == currentRoute } && !typingInCoach
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -115,10 +139,29 @@ fun IronLogApp(container: AppContainer) {
                         viewModelFactory { initializer { TodayViewModel(container.repository) } }
                     }
                 )
+                var showSync by remember { mutableStateOf(false) }
+                val appContext = LocalContext.current.applicationContext
+                val syncScope = rememberCoroutineScope()
+                if (showSync) {
+                    HubSyncDialog(container.hubSync, container.repository) { showSync = false }
+                }
                 TodayScreen(
                     viewModel = vm,
+                    onOpenSyncSettings = { showSync = true },
+                    onSync = {
+                        if (!container.hubSync.isConfigured) {
+                            showSync = true
+                        } else {
+                            Toast.makeText(appContext, "Syncing…", Toast.LENGTH_SHORT).show()
+                            syncScope.launch {
+                                val error = container.hubSync.syncNow(container.repository)
+                                Toast.makeText(appContext, error ?: "Synced to laptop", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                     contentPadding = listPadding,
                     onManageTemplates = { navController.navigate(Routes.TEMPLATES) },
+                    onOpenBadges = { navController.navigate(Routes.BADGES) },
                     onOpenToday = { bodyPart, start ->
                         navController.navigate(
                             Routes.workout(LocalDate.now().toIso(), bodyPart, start)
@@ -147,7 +190,28 @@ fun IronLogApp(container: AppContainer) {
                         viewModelFactory { initializer { ProgressViewModel(container.repository) } }
                     }
                 )
-                ProgressScreen(viewModel = vm, contentPadding = listPadding)
+                ProgressScreen(
+                    viewModel = vm,
+                    contentPadding = listPadding,
+                    onOpenRecords = { navController.navigate(Routes.RECORDS) },
+                    onOpenBadges = { navController.navigate(Routes.BADGES) }
+                )
+            }
+
+            composable(Routes.COACH) {
+                val vm: CoachViewModel = viewModel(
+                    factory = remember {
+                        viewModelFactory {
+                            initializer { CoachViewModel(
+                                container.repository,
+                                container.coachSettings,
+                                container.coachHistory,
+                                container.bodyWeights
+                            ) }
+                        }
+                    }
+                )
+                CoachScreen(viewModel = vm, contentPadding = listPadding)
             }
 
             composable(
@@ -193,7 +257,9 @@ fun IronLogApp(container: AppContainer) {
                     factory = remember(date) {
                         viewModelFactory {
                             initializer {
-                                WorkoutEditorViewModel(container.repository, container.restTimer, date)
+                                WorkoutEditorViewModel(
+                                    container.repository, container.restTimer, container.bodyWeights, date
+                                )
                             }
                         }
                     }
@@ -205,6 +271,24 @@ fun IronLogApp(container: AppContainer) {
                     onBack = { navController.popBackStack() },
                     onManageTemplates = { navController.navigate(Routes.TEMPLATES) }
                 )
+            }
+
+            composable(Routes.RECORDS) {
+                val vm: PersonalRecordsViewModel = viewModel(
+                    factory = remember {
+                        viewModelFactory { initializer { PersonalRecordsViewModel(container.repository) } }
+                    }
+                )
+                PersonalRecordsScreen(viewModel = vm, onBack = { navController.popBackStack() })
+            }
+
+            composable(Routes.BADGES) {
+                val vm: BadgesViewModel = viewModel(
+                    factory = remember {
+                        viewModelFactory { initializer { BadgesViewModel(container.repository) } }
+                    }
+                )
+                BadgesScreen(viewModel = vm, onBack = { navController.popBackStack() })
             }
 
             composable(Routes.TEMPLATES) {

@@ -61,7 +61,7 @@ class MigrationTest {
         createV1Database(context)
 
         val db = Room.databaseBuilder(context, IronLogDatabase::class.java, dbName)
-            .addMigrations(IronLogDatabase.MIGRATION_1_2)
+            .addMigrations(IronLogDatabase.MIGRATION_1_2, IronLogDatabase.MIGRATION_2_3)
             .build()
 
         runBlocking {

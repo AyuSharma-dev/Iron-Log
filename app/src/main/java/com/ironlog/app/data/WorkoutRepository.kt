@@ -6,6 +6,7 @@ import com.ironlog.app.core.toIso
 import com.ironlog.app.core.toLocalDateOrNull
 import com.ironlog.app.data.local.BodyPartTotal
 import com.ironlog.app.data.local.CustomExerciseEntity
+import com.ironlog.app.data.local.DayMarkEntity
 import com.ironlog.app.data.local.IronLogDatabase
 import com.ironlog.app.data.local.MonthSummary
 import com.ironlog.app.data.local.SetEntryEntity
@@ -21,6 +22,14 @@ import com.ironlog.app.data.model.Equipment
 import com.ironlog.app.data.model.Exercise
 import com.ironlog.app.data.model.ExerciseCatalog
 import com.ironlog.app.domain.ClaudeExport
+import com.ironlog.app.domain.DayMark
+import com.ironlog.app.domain.DayMarkKind
+import com.ironlog.app.domain.ExercisePr
+import com.ironlog.app.domain.LoggedSet
+import com.ironlog.app.domain.ProgressiveOverload
+import com.ironlog.app.domain.Suggestion
+import com.ironlog.app.domain.SuggestionKind
+import com.ironlog.app.domain.computePersonalRecords
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -43,6 +52,13 @@ class WorkoutRepository(private val db: IronLogDatabase) {
 
     val allDates: Flow<List<LocalDate>> =
         dao.observeAllDates().map { list -> list.mapNotNull { it.toLocalDateOrNull() } }
+
+    /** Every travel / rest mark, newest first. */
+    val dayMarks: Flow<List<DayMark>> =
+        dao.observeDayMarks().map { rows -> rows.mapNotNull { it.toDomain() } }
+
+    fun observeDayMarksInMonth(yearMonth: String): Flow<List<DayMark>> =
+        dao.observeDayMarksInMonth(yearMonth).map { rows -> rows.mapNotNull { it.toDomain() } }
 
     val monthSummaries: Flow<List<MonthSummary>> = dao.observeMonthSummaries()
 
@@ -77,6 +93,67 @@ class WorkoutRepository(private val db: IronLogDatabase) {
             rows.associate { it.exerciseKey to it.bestKg }
         }
 
+    /** Every exercise ever lifted with its heaviest set and PR timeline, best first by name. */
+    val personalRecords: Flow<List<ExercisePr>> =
+        dao.observeSetLog().map { computePersonalRecords(it) }
+
+    /**
+     * Overload suggestion for one exercise today, built from its last two sessions
+     * before [date]. Null when it has never been logged before.
+     */
+    suspend fun suggestionFor(
+        exerciseKey: String,
+        equipment: String,
+        isCardio: Boolean,
+        date: LocalDate
+    ): Suggestion? {
+        val rows = dao.recentSetsFor(exerciseKey, date.toIso())
+        if (rows.isEmpty()) return null
+        val sessions = rows.groupBy { it.date }.entries
+            .sortedByDescending { it.key }
+            .map { (_, sets) ->
+                sets.sortedBy { it.setNumber }.map { LoggedSet(it.weightKg, it.reps, it.durationMin) }
+            }
+        return ProgressiveOverload.suggest(Equipment.fromName(equipment), isCardio, sessions)
+    }
+
+    /**
+     * Writes a suggestion into the exercise's set rows, adding rows when it needs more
+     * (a suggestion always covers at least [ProgressiveOverload.MIN_SETS] sets). Rows it
+     * overwrites are re-inserted under a new id: the editor seeds each row's text field
+     * once per id, so an in-place update would change the database but not the screen.
+     */
+    suspend fun applySuggestion(workoutExerciseId: Long, suggestion: Suggestion) = setWrites.withLock {
+        db.withTransaction {
+            val existing = dao.setsFor(workoutExerciseId)
+            suggestion.sets.forEachIndexed { index, planned ->
+                val row = existing.getOrNull(index)
+                if (row != null) {
+                    val updated = if (suggestion.kind == SuggestionKind.CARDIO) {
+                        row.copy(durationMin = planned.durationMin ?: row.durationMin)
+                    } else {
+                        row.copy(
+                            weightKg = planned.weightKg ?: row.weightKg,
+                            reps = planned.reps ?: row.reps
+                        )
+                    }
+                    dao.deleteSetById(row.id)
+                    dao.insertSet(updated.copy(id = 0))
+                } else {
+                    dao.insertSet(
+                        SetEntryEntity(
+                            workoutExerciseId = workoutExerciseId,
+                            setNumber = index + 1,
+                            weightKg = planned.weightKg,
+                            reps = planned.reps,
+                            durationMin = planned.durationMin
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun observeWorkoutsInMonth(yearMonth: String): Flow<List<WorkoutSummary>> =
         dao.observeWorkoutsInMonth(yearMonth)
 
@@ -85,15 +162,46 @@ class WorkoutRepository(private val db: IronLogDatabase) {
      * paste into a Claude chat. A null [from] means from the very first workout.
      * Returns null when the range holds no workouts, so there is nothing to share.
      */
-    suspend fun exportForClaude(from: LocalDate?, to: LocalDate, title: String): String? {
+    suspend fun exportForClaude(
+        from: LocalDate?,
+        to: LocalDate,
+        title: String,
+        prompt: String? = ClaudeExport.DEFAULT_PROMPT
+    ): String? {
         val start = from?.toIso() ?: dao.firstWorkoutDate() ?: return null
         val workouts = dao.workoutsBetween(start, to.toIso())
         if (workouts.isEmpty()) return null
         val templateNames = dao.allTemplates().associate { it.id to it.name }
-        return ClaudeExport.format(workouts, title, templateNames)
+        return ClaudeExport.format(workouts, title, templateNames, prompt)
     }
 
+    /** Everything, for the laptop hub's sync. */
+    suspend fun allWorkouts(): List<WorkoutWithExercises> = dao.workoutsBetween("0000-01-01", "9999-12-31")
+
+    suspend fun allTemplatesWithExercises(): List<TemplateWithExercises> = dao.allTemplatesWithExercises()
+
     // ----------------------------------------------------------------- writes
+
+    /** Flags [date] as travel or rest, or clears the flag when [kind] is null. */
+    suspend fun setDayMark(date: LocalDate, kind: DayMarkKind?) {
+        if (kind == null) dao.deleteDayMark(date.toIso())
+        else dao.upsertDayMark(DayMarkEntity(date = date.toIso(), kind = kind.name))
+    }
+
+    /**
+     * Persists a new exercise order for [date]. [orderedIds] are workout-exercise ids in the
+     * wanted order; ids that don't belong to the day are ignored.
+     */
+    suspend fun reorderExercises(date: LocalDate, orderedIds: List<Long>) {
+        db.withTransaction {
+            val workout = dao.findByDate(date.toIso()) ?: return@withTransaction
+            val valid = dao.exerciseIdsIn(workout.id).toHashSet()
+            orderedIds.filter { it in valid }.forEachIndexed { index, id ->
+                dao.updateExercisePosition(id, index)
+            }
+            dao.touchWorkout(workout.id, System.currentTimeMillis())
+        }
+    }
 
     /** Returns the workout row for [date], creating it the first time it is needed. */
     private suspend fun ensureWorkout(date: LocalDate): Long {
@@ -336,6 +444,12 @@ class WorkoutRepository(private val db: IronLogDatabase) {
         )
         return key
     }
+}
+
+private fun DayMarkEntity.toDomain(): DayMark? {
+    val day = date.toLocalDateOrNull() ?: return null
+    val markKind = DayMarkKind.entries.firstOrNull { it.name == kind } ?: return null
+    return DayMark(day, markKind)
 }
 
 private fun CustomExerciseEntity.toExercise(): Exercise = Exercise(
